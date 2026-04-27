@@ -7,95 +7,75 @@ import { PDFParse } from "pdf-parse";
 
 dotenv.config();
 
+const parser = new PDFParse({ data: req.file.buffer });
+const pdfData = await parser.getText();
+const paperText = pdfData.text.slice(0, 30000);
+await parser.destroy();
+
 const app = express();
+const upload = multer({ storage: multer.memoryStorage() });
 
-// =========================
-// 基本設定
-// =========================
 app.use(cors());
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB
-  },
-});
+app.use(express.json({ limit: "10mb" }));
 
 const client = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
 });
 
-// =========================
-// 動作確認
-// =========================
 app.get("/", (req, res) => {
   res.send("Express server is running");
 });
 
-// =========================
-// PDF → GA生成
-// =========================
 app.post("/api/generate-from-pdf", upload.single("pdf"), async (req, res) => {
-  console.log("=== PDF GA生成開始 ===");
+  console.log("PDFからGA生成リクエスト受信");
 
   try {
     if (!req.file) {
-      console.log("PDFなし");
-      return res.status(400).json({
-        error: "PDFファイルを選択してください",
-      });
+      return res.status(400).json({ error: "PDFファイルを選択してください。" });
     }
 
-    console.log("ファイル名:", req.file.originalname);
-    console.log("サイズ:", req.file.size);
-
-    // =========================
-    // PDF解析
-    // =========================
-    const parser = new PDFParse({ data: req.file.buffer });
-    const pdfData = await parser.getText();
-    await parser.destroy();
-
+    const pdfData = await pdfParse(req.file.buffer);
     const paperText = pdfData.text.slice(0, 30000);
 
-    console.log("抽出文字数:", paperText.length);
-
-    // =========================
-    // プロンプト生成
-    // =========================
     const promptResponse = await client.responses.create({
       model: "gpt-4.1-mini",
       input: `
-You are an expert in converting scientific papers into graphical abstracts.
+あなたは科学論文を読み、A4サイズのグラフィカルアブストラクト画像を作るためのプロンプトを設計する専門家です。
 
-Read the paper and generate an image prompt for a full A4 graphical abstract.
+以下の論文本文から、画像生成AIに渡す英語プロンプトを作成してください。
 
-Requirements:
-- A4 portrait scientific graphical abstract
-- Include title, background, method, results, and impact
-- 4–6 structured panels
-- Left → center → right flow
-- Use diagrams, arrows, icons
-- Minimal text labels
-- Clean academic style
+必ず抽出する情報：
+- 論文タイトルに相当する内容
+- 研究背景・課題
+- 研究対象
+- 手法・実験・計算・解析の流れ
+- 主な結果
+- 結論・意義・応用可能性
+
+画像の条件：
+- A4 portrait scientific graphical abstract poster
+- Title area at the top
+- 4 to 6 organized panels
+- Include background, method, key results, and impact
+- Use diagrams, arrows, icons, small charts, and short labels
 - White background
+- Clean academic journal style
+- Not a presentation slide
+- Not a generic explanation
+- Make it look like a finished A4 graphical abstract sheet
 
-Output ONLY the English image prompt.
+出力は英語の画像生成プロンプトのみ。
 
-Paper:
+論文本文：
 ${paperText}
 `,
     });
 
     const generatedPrompt = promptResponse.output_text;
 
-    console.log("生成プロンプト:", generatedPrompt);
+    console.log("生成された画像プロンプト:");
+    console.log(generatedPrompt);
 
-    // =========================
-    // 画像生成
-    // =========================
     const image = await client.images.generate({
       model: "gpt-image-1",
       prompt: generatedPrompt,
@@ -105,33 +85,25 @@ ${paperText}
     const base64Image = image.data?.[0]?.b64_json;
 
     if (!base64Image) {
-      console.log("画像生成失敗:", image);
       return res.status(500).json({
-        error: "画像生成に失敗しました",
+        error: "画像データを取得できませんでした。",
       });
     }
 
-    // =========================
-    // レスポンス
-    // =========================
     res.json({
       imageUrl: `data:image/png;base64,${base64Image}`,
       prompt: generatedPrompt,
-      textLength: paperText.length,
+      extractedTextLength: paperText.length,
     });
-
   } catch (error) {
-    console.error("エラー:", error);
+    console.error("PDF GA generation error:", error);
 
     res.status(500).json({
-      error: error.message || "処理に失敗しました",
+      error: error.message || "PDFからのGA生成に失敗しました。",
     });
   }
 });
 
-// =========================
-// 起動
-// =========================
 app.listen(3001, () => {
   console.log("API server running on http://localhost:3001");
 });
